@@ -1,0 +1,166 @@
+--- a/src/mame/trs/vis.cpp
++++ b/src/mame/trs/vis.cpp
+@@ -5,6 +5,7 @@
+ #include "machine/at.h"
+ 
+ #include "bus/isa/isa_cards.h"
++#include "bus/midi/midi.h"
+ #include "cpu/i86/i286.h"
+ #include "machine/8042kbdc.h"
+ #include "machine/ds6417.h"
+@@ -12,6 +13,7 @@
+ #include "sound/ymopl.h"
+ #include "video/pc_vga.h"
+ 
++#include "diserial.h"
+ #include "softlist_dev.h"
+ #include "speaker.h"
+ 
+@@ -1061,10 +1063,136 @@
+ 	map(0x0318, 0x031a).rw(FUNC(vis_state::memcard_r), FUNC(vis_state::memcard_w)).umask16(0x00ff);
+ }
+ 
++// VIS-homebrew bridge: a minimal MPU-401-compatible UART-mode card that
++// receives bytes from a host MIDI port (via MAME midi_port_device + midiin
++// slot) and exposes them at I/O 0x330/0x331 with the standard MPU-401
++// register interface in UART mode.
++//
++// Why custom: vanilla MAME mpu401_device emulates the full Roland MPU-401
++// including HD6801V0 MCU + firmware (ROM `roland__6801v0b55p__15179222.bin`,
++// CRC 65d3a151). We don't have/redistribute that ROM. UART-only mode does
++// not need the MCU (the ISA-side MPU-401 in UART mode is essentially a
++// MIDI bridge with a small FIFO and a status reg) so we model just that.
++//
++// Status reg (0x331) bits:
++//   bit 7 (DSR)  = 0 -> data byte available at 0x330
++//   bit 6 (DRR)  = 0 -> ready to accept a command at 0x331
++// We never assert DRR=1 because we accept any command immediately.
++//
++// Commands (writes to 0x331) accepted:
++//   0xFF  RESET  -> drain FIFO
++//   0x3F  UART   -> ack (no-op, we are always in UART mode)
++//   any other    -> silently accepted, no effect
++class vis_midi_uart_device : public device_t,
++							 public device_isa16_card_interface,
++							 public device_serial_interface
++{
++public:
++	vis_midi_uart_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock);
++
++	uint8_t mpu_r(offs_t offset);
++	void    mpu_w(offs_t offset, uint8_t data);
++
++	void midi_rx_w(int state) { device_serial_interface::rx_w(state); }
++
++protected:
++	virtual void device_start() override ATTR_COLD;
++	virtual void device_reset() override ATTR_COLD;
++	virtual void device_add_mconfig(machine_config &config) override ATTR_COLD;
++
++	virtual void tra_callback() override {}
++	virtual void rcv_complete() override;
++
++private:
++	required_device<midi_port_device> m_mdin;
++
++	static constexpr int FIFO_SIZE = 256; // power-of-2 for mask-wrap
++	uint8_t m_fifo[FIFO_SIZE]{};
++	int     m_head = 0, m_tail = 0, m_count = 0;
++};
++
++DEFINE_DEVICE_TYPE(VIS_MIDI_UART, vis_midi_uart_device, "vis_midi_uart", "VIS MIDI UART (homebrew bridge)")
++
++vis_midi_uart_device::vis_midi_uart_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock)
++	: device_t(mconfig, VIS_MIDI_UART, tag, owner, clock),
++	  device_isa16_card_interface(mconfig, *this),
++	  device_serial_interface(mconfig, *this),
++	  m_mdin(*this, "mdin")
++{
++}
++
++void vis_midi_uart_device::device_start()
++{
++	set_isa_device();
++	m_isa->install_device(0x0330, 0x0331,
++		read8sm_delegate(*this, FUNC(vis_midi_uart_device::mpu_r)),
++		write8sm_delegate(*this, FUNC(vis_midi_uart_device::mpu_w)));
++
++	set_data_frame(1, 8, PARITY_NONE, STOP_BITS_1);
++	set_rcv_rate(31250);  // MIDI standard baud
++	receive_register_reset();
++
++	save_item(NAME(m_fifo));
++	save_item(NAME(m_head));
++	save_item(NAME(m_tail));
++	save_item(NAME(m_count));
++}
++
++void vis_midi_uart_device::device_reset()
++{
++	m_head = m_tail = m_count = 0;
++}
++
++void vis_midi_uart_device::device_add_mconfig(machine_config &config)
++{
++	MIDI_PORT(config, m_mdin, midiin_slot, "midiin")
++		.rxd_handler().set(*this, FUNC(vis_midi_uart_device::midi_rx_w));
++}
++
++void vis_midi_uart_device::rcv_complete()
++{
++	receive_register_extract();
++	uint8_t b = get_received_char();
++	if (m_count < FIFO_SIZE) {
++		m_fifo[m_head] = b;
++		m_head = (m_head + 1) & (FIFO_SIZE - 1);
++		m_count++;
++	}
++	// FIFO full -> drop byte (back-pressure on host MIDI source not
++	// modeled; for live keyboard play 256-byte FIFO is generous).
++}
++
++uint8_t vis_midi_uart_device::mpu_r(offs_t offset)
++{
++	if (offset == 0) {
++		// DATA: dequeue one byte from FIFO
++		if (m_count == 0) return 0xFF;
++		uint8_t b = m_fifo[m_tail];
++		m_tail = (m_tail + 1) & (FIFO_SIZE - 1);
++		m_count--;
++		return b;
++	}
++	// STATUS: bit 7 = DSR (0 = data avail), bit 6 = DRR (0 = ready for cmd)
++	uint8_t s = 0xC0;            // both 1 = no data, ready (default both clear at end)
++	if (m_count > 0) s &= ~0x80; // DSR=0 -> data available
++	s &= ~0x40;                  // DRR=0 -> always ready for command
++	return s;
++}
++
++void vis_midi_uart_device::mpu_w(offs_t offset, uint8_t data)
++{
++	if (offset == 1 && data == 0xFF) {
++		// RESET command -> drain FIFO
++		m_head = m_tail = m_count = 0;
++	}
++	// UART_MODE (0x3F) and any other command silently accepted.
++}
++
+ static void vis_cards(device_slot_interface &device)
+ {
+ 	device.option_add("visaudio", VIS_AUDIO);
+ 	device.option_add("visvga", VIS_VGA);
++	device.option_add("vismidi", VIS_MIDI_UART);
+ }
+ 
+ // TODO: other buttons
+@@ -1105,6 +1233,10 @@
+ 	ISA16_SLOT(config, "mcd",      0, "mb:isabus", pc_isa16_cards, "mcd",      true);
+ 	ISA16_SLOT(config, "visaudio", 0, "mb:isabus", vis_cards,      "visaudio", true);
+ 	ISA16_SLOT(config, "visvga",   0, "mb:isabus", vis_cards,      "visvga",   true);
++	// VIS-homebrew bridge: minimal MPU-401-UART-compatible MIDI card,
++	// default-on. See vis_midi_uart_device above. Bind a host MIDI device
++	// with: -vismidi:vismidi:mdin:midiin "<device name>"
++	ISA16_SLOT(config, "vismidi",  0, "mb:isabus", vis_cards,      "vismidi",  true);
+ 
+ 	SOFTWARE_LIST(config, "cd_list").set_original("vis");
+ 

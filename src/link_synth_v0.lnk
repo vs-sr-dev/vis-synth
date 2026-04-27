@@ -1,0 +1,11 @@
+SYSTEM        windows
+NAME          ..\build\SYNTHV0.EXE
+FILE          ..\build\synth_v0.obj
+OPTION        MAP=..\build\SYNTHV0.MAP
+OPTION        QUIET
+OPTION        DESCRIPTION 'VIS OPL3 polyphonic synth v0 (Phase 1, Path A)'
+OPTION        STACK=8192
+OPTION        HEAPSIZE=4096
+IMPORT        hcGetCursorPos HC.HCGETCURSORPOS
+IMPORT        DisplayDib     DISPDIB.DISPLAYDIB
+IMPORT        __A000H        KERNEL.__A000H

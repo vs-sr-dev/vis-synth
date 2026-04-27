@@ -1,0 +1,11 @@
+SYSTEM        windows
+NAME          ..\build\SYNTHV2.EXE
+FILE          ..\build\synth_v2.obj
+OPTION        MAP=..\build\SYNTHV2.MAP
+OPTION        QUIET
+OPTION        DESCRIPTION 'VIS OPL3 SMF MIDI player v2 (Phase 1, Path D)'
+OPTION        STACK=8192
+OPTION        HEAPSIZE=4096
+IMPORT        hcGetCursorPos HC.HCGETCURSORPOS
+IMPORT        DisplayDib     DISPDIB.DISPLAYDIB
+IMPORT        __A000H        KERNEL.__A000H

@@ -1,0 +1,11 @@
+SYSTEM        windows
+NAME          ..\build\SYNTHV3.EXE
+FILE          ..\build\synth_v3.obj
+OPTION        MAP=..\build\SYNTHV3.MAP
+OPTION        QUIET
+OPTION        DESCRIPTION 'VIS OPL3 live MIDI synth via MPU-401 (Phase 1, Path B)'
+OPTION        STACK=8192
+OPTION        HEAPSIZE=4096
+IMPORT        hcGetCursorPos HC.HCGETCURSORPOS
+IMPORT        DisplayDib     DISPDIB.DISPLAYDIB
+IMPORT        __A000H        KERNEL.__A000H
