@@ -399,9 +399,15 @@ static int LoadAndParseMidi(LPCSTR path)
  *
  * Overflow guard: tempo_us * 596 fits DWORD comfortably (max
  * ~1M * 596 = 596M < 4.29G). delta_ticks rarely exceeds a few hundred,
- * delta * pit_per_tick max ~3M < DWORD. */
+ * delta * pit_per_tick max ~3M < DWORD.
+ *
+ * CORRECTED 2026-11-30 (visPC session 5): the PIT runs at 1193182 Hz, on
+ * MAME too (AT_MB clocks it at 4772720/4); the "596 kHz" came from the
+ * WolfVIS A.10.1 music scheduler's skip-the-gap cap (see WolfVIS A.27).
+ * With 596 TEST.MID (7.50 s, a chord every 0.5 s) played in 3.78 s on
+ * visPC. Overflow guard still holds: ~1M * 1193 = 1.19G < 4.29G. */
 
-#define PIT_HZ_PER_KILO  596UL    /* 596015/1000 ≈ 596 (~0.0025% drift) */
+#define PIT_HZ_PER_KILO  1193UL   /* 1193182/1000; was 596 */
 
 static DWORD pit_per_tick = 0;
 static WORD  prev_pit     = 0;
